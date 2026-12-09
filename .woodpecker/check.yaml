@@ -1,0 +1,43 @@
+# The quality gate on every pull request, on each push to main and on each version tag (publish.yaml waits for it): the
+# lint/typecheck/unit gate, then the suite with ffmpeg (the media tests build fixtures with it and convert them back) and
+# poppler-utils (`pdftotext`), both exercised for real rather than stubbed. Replaces .github/workflows/ci.yml and the
+# `check` job of docker.yml. Steps run as root, so apt installs them in the test step itself.
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+  - event: tag
+    ref: refs/tags/v*
+  - event: manual
+
+variables:
+  - &node_image "node:24-bookworm"
+
+steps:
+  - name: tools
+    image: *node_image
+    commands:
+      - bash .woodpecker/scripts/pnpm-tools.sh
+
+  - name: install
+    image: *node_image
+    commands:
+      - export PATH="$CI_WORKSPACE/.ci/bin:$PATH"
+      - pnpm install --frozen-lockfile
+
+  - name: check
+    image: *node_image
+    when:
+      - status: [success, failure]
+    commands:
+      - export PATH="$CI_WORKSPACE/.ci/bin:$PATH"
+      - pnpm check
+
+  - name: test
+    image: *node_image
+    when:
+      - status: [success, failure]
+    commands:
+      - export PATH="$CI_WORKSPACE/.ci/bin:$PATH"
+      - apt-get update -qq && apt-get install -y -qq ffmpeg poppler-utils >/dev/null
+      - pnpm test
