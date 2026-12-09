@@ -1,0 +1,98 @@
+# Builds and pushes the two images to ghcr.io/spare-cycles: whatsapp-api (Baileys, the store, the media pipeline, the REST
+# surface; stateful) and whatsapp-mcp (the MCP surface alone; stateless). Replaces .github/workflows/docker.yml. Neither name
+# derives from the other on purpose. Tags: a vX.Y.Z tag gives `X.Y.Z` and `latest`; a push to main gives `main` and
+# `sha-<short>`. amd64 only, as before. Both are published or neither is useful (the MCP is a client of the API), so each
+# build runs even when the other fails; both pushes wait for both builds.
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+  - event: tag
+    ref: refs/tags/v*
+  - event: manual
+
+# Woodpecker runs the workflows of a commit in parallel: this waits for check.yaml, as the old `build` job needed `check`.
+depends_on: [check]
+
+steps:
+  - name: build api
+    image: gcr.io/kaniko-project/executor:v1.23.2-debug
+    commands:
+      - |-
+        set -eu
+        /kaniko/executor \
+          --context="dir://$CI_WORKSPACE" \
+          --dockerfile="$CI_WORKSPACE/packages/api/Dockerfile" \
+          --no-push \
+          --destination="ghcr.io/spare-cycles/whatsapp-api:build" \
+          --tar-path="$CI_WORKSPACE/api.tar"
+        echo "api.tar $(stat -c %s "$CI_WORKSPACE/api.tar") bytes"
+
+  - name: push api
+    image: quay.io/skopeo/stable:v1.18.0
+    depends_on: [build api]
+    when:
+      - event: push
+        branch: main
+      - event: tag
+      - event: manual
+        branch: main
+    environment:
+      GHCR_TOKEN:
+        from_secret: ghcr_token
+    commands:
+      - |-
+        set -eu
+        if [ "$CI_PIPELINE_EVENT" = tag ]; then
+          version="${CI_COMMIT_TAG#v}"
+          case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "FATAL: ${CI_COMMIT_TAG} is not a vX.Y.Z tag" >&2; exit 1 ;; esac
+          tags="$version latest"
+        else
+          tags="sha-$(printf '%s' "$CI_COMMIT_SHA" | cut -c1-7) main"
+        fi
+        for tag in $tags; do
+          skopeo copy --dest-creds "Ephasme:$GHCR_TOKEN" \
+            "docker-archive:$CI_WORKSPACE/api.tar" "docker://ghcr.io/spare-cycles/whatsapp-api:$tag"
+        done
+        echo "pushed ghcr.io/spare-cycles/whatsapp-api: $tags"
+
+  - name: build mcp
+    image: gcr.io/kaniko-project/executor:v1.23.2-debug
+    commands:
+      - |-
+        set -eu
+        /kaniko/executor \
+          --context="dir://$CI_WORKSPACE" \
+          --dockerfile="$CI_WORKSPACE/packages/mcp/Dockerfile" \
+          --no-push \
+          --destination="ghcr.io/spare-cycles/whatsapp-mcp:build" \
+          --tar-path="$CI_WORKSPACE/mcp.tar"
+        echo "mcp.tar $(stat -c %s "$CI_WORKSPACE/mcp.tar") bytes"
+
+  - name: push mcp
+    image: quay.io/skopeo/stable:v1.18.0
+    depends_on: [build mcp]
+    when:
+      - event: push
+        branch: main
+      - event: tag
+      - event: manual
+        branch: main
+    environment:
+      GHCR_TOKEN:
+        from_secret: ghcr_token
+    commands:
+      - |-
+        set -eu
+        if [ "$CI_PIPELINE_EVENT" = tag ]; then
+          version="${CI_COMMIT_TAG#v}"
+          case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "FATAL: ${CI_COMMIT_TAG} is not a vX.Y.Z tag" >&2; exit 1 ;; esac
+          tags="$version latest"
+        else
+          tags="sha-$(printf '%s' "$CI_COMMIT_SHA" | cut -c1-7) main"
+        fi
+        for tag in $tags; do
+          skopeo copy --dest-creds "Ephasme:$GHCR_TOKEN" \
+            "docker-archive:$CI_WORKSPACE/mcp.tar" "docker://ghcr.io/spare-cycles/whatsapp-mcp:$tag"
+        done
+        echo "pushed ghcr.io/spare-cycles/whatsapp-mcp: $tags"
